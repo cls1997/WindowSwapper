@@ -1,0 +1,22 @@
+{
+  "hotkey": {
+    "modifiers": [
+      "Alt",
+      "Shift"
+    ],
+    "key": "X"
+  },
+  "screens": {
+    "screen_a": "\\\\.\\DISPLAY1",
+    "screen_b": "\\\\.\\DISPLAY2",
+    "swap_all_matching": false
+  },
+  "filter": {
+    "rules": [
+      {
+        "kind": "exclude",
+        "pattern": "^(Program Manager|Windows Input Experience)$"
+      }
+    ]
+  }
+}
