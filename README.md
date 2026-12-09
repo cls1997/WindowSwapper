@@ -32,3 +32,20 @@ Windows 托盘工具，用于交换指定的两块屏幕上的窗口。在 Windo
 在有两块显示器的 Windows 桌面上，可运行
 `cargo test --locked moves_test_window_between_real_monitors -- --ignored`。
 这项测试只移动临时测试窗口，验证普通窗口、最大化还原和四分屏布局。
+
+## 发布
+
+在包含发布工作流的提交上打标签，再推送该标签到 GitHub。
+
+```powershell
+git tag -a v0.1.0 -m "WindowSwapper v0.1.0"
+git push origin v0.1.0
+```
+
+仓库的 Releases 页面会出现带有 `win-swapper-windows-x86_64.exe` 的发行版。标签支持带或不带 `v` 前缀。含预发行标识的标签（例如 `v0.2.0-rc.1`）会发布为预发行版。
+
+## 检查与安装更新
+
+GitHub Release 发行版启动时会在后台检查最新正式版，也可以从托盘选择“检查更新”。发现新版后会自动下载并验证 GitHub 提供的 SHA-256，随后询问是否重启安装。选择稍后可继续使用，程序目录需要允许写入才能安装。
+
+发布工作流会在构建时写入 GitHub 仓库和当前标签。手动构建时，可以设置 `WINDOW_SWAPPER_GITHUB_REPO`（如 `owner/repo`）和 `WINDOW_SWAPPER_RELEASE_VERSION`。更新检查适用于公开 GitHub 仓库。

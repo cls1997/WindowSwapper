@@ -1,0 +1,66 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+      - '[0-9]*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.created && !github.event.deleted
+    runs-on: windows-latest
+    steps:
+      - name: Validate SemVer tag
+        id: version
+        shell: pwsh
+        run: |
+          $number = '(?:0|[1-9][0-9]*)'
+          $identifier = "(?:$number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          $metadata = '[0-9A-Za-z-]+'
+          $semver = "\Av?$number\.$number\.$number(?:-(?<prerelease>$identifier(?:\.$identifier)*))?(?:\+$metadata(?:\.$metadata)*)?\z"
+
+          if ($env:GITHUB_REF_NAME -cmatch $semver) {
+            $prerelease = $Matches.ContainsKey('prerelease').ToString().ToLowerInvariant()
+            "valid=true" >> $env:GITHUB_OUTPUT
+            "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Warning 'Skipping release because the tag is not a SemVer version.'
+          }
+
+      - uses: actions/checkout@v6
+        if: steps.version.outputs.valid == 'true'
+        with:
+          persist-credentials: false
+
+      - name: Test and build Windows x64
+        if: steps.version.outputs.valid == 'true'
+        shell: pwsh
+        env:
+          WINDOW_SWAPPER_GITHUB_REPO: ${{ github.repository }}
+          WINDOW_SWAPPER_RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup target add --toolchain stable x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Publish GitHub Release
+        if: steps.version.outputs.valid == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          $asset = 'win-swapper-windows-x86_64.exe'
+          Copy-Item 'target/x86_64-pc-windows-msvc/release/win-swapper.exe' $asset
+          $flags = @('--verify-tag', '--generate-notes')
+          if ($env:PRERELEASE -eq 'true') { $flags += '--prerelease' }
+          gh release create $env:GITHUB_REF_NAME $asset @flags

@@ -3,6 +3,7 @@
 mod config;
 mod display;
 mod settings;
+mod update;
 mod window;
 
 use anyhow::{Context, Result, ensure};
@@ -31,6 +32,7 @@ const SWAP: usize = 1;
 const SETTINGS: usize = 2;
 const RELOAD: usize = 3;
 const EXIT: usize = 4;
+const UPDATE: usize = 5;
 const KEY_IDS: [i32; 2] = [1, 2];
 
 fn claim_instance(name: PCWSTR) -> Result<Option<OwnedHandle>> {
@@ -232,6 +234,7 @@ fn run() -> Result<()> {
         (SWAP, "立即执行互换"),
         (SETTINGS, "打开设置"),
         (RELOAD, "重新加载配置"),
+        (UPDATE, "检查更新"),
         (EXIT, "退出"),
     ];
     for (id, label) in labels {
@@ -309,6 +312,8 @@ fn run() -> Result<()> {
         app.open_settings()?;
     }
 
+    let mut updates = update::Checker::default();
+    let _ = updates.start(false);
     let mut msg = MSG::default();
     loop {
         match unsafe { GetMessageW(&mut msg, None, 0, 0).0 } {
@@ -323,7 +328,46 @@ fn run() -> Result<()> {
                 RELOAD => config::load(&app.path)
                     .and_then(|cfg| app.apply(cfg, false))
                     .map(|()| app.settings = None),
+                UPDATE => {
+                    if let Some(ready) = &updates.ready {
+                        match offer_update(app.owner(), ready) {
+                            Ok(true) => break,
+                            Ok(false) => Ok(()),
+                            Err(error) => Err(error),
+                        }
+                    } else if updates.in_progress() {
+                        updates.manual = true;
+                        message(
+                            app.owner(),
+                            "正在检查更新，请稍候。",
+                            MB_OK | MB_ICONINFORMATION,
+                        );
+                        Ok(())
+                    } else {
+                        updates.start(true)
+                    }
+                }
                 EXIT => break,
+                _ => Ok(()),
+            },
+            WM_TIMER if updates.is_timer(msg.wParam.0) => match updates.poll() {
+                Some(Ok(Some(ready))) => {
+                    let ready = updates.ready.insert(ready);
+                    match offer_update(app.owner(), ready) {
+                        Ok(true) => break,
+                        Ok(false) => Ok(()),
+                        Err(error) => Err(error),
+                    }
+                }
+                Some(Ok(None)) if std::mem::take(&mut updates.manual) => {
+                    message(
+                        app.owner(),
+                        "已是最新正式版本。",
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                    Ok(())
+                }
+                Some(Err(error)) if std::mem::take(&mut updates.manual) => Err(error),
                 _ => Ok(()),
             },
             WM_HOTKEY
@@ -380,8 +424,34 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+fn offer_update(owner: HWND, ready: &update::Prepared) -> Result<bool> {
+    let prompt = format!(
+        "WindowSwapper {} 已下载并校验。\n\n现在重启并安装更新吗？",
+        ready.version
+    );
+    if message(
+        owner,
+        &prompt,
+        MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+    ) != IDYES
+    {
+        return Ok(false);
+    }
+    ready.install_after_exit()?;
+    Ok(true)
+}
+
 fn main() {
-    if let Err(error) = run() {
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let result = match arguments.split_first() {
+        Some((mode, args)) if mode == "--apply-update" => update::run_installer(args),
+        Some((mode, args)) if mode == "--cleanup-update" => {
+            update::cleanup_after_install(args);
+            run()
+        }
+        _ => run(),
+    };
+    if let Err(error) = result {
         message(
             HWND::default(),
             &format!("{error:#}"),
