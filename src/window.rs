@@ -71,6 +71,38 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
     true.into()
 }
 
+fn process_name(pid: u32) -> Option<String> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::{Win32::System::Threading::*, core::PWSTR};
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let _owner = OwnedHandle::from_raw_handle(handle.0);
+        let mut path = vec![0u16; 32768];
+        let mut len = path.len() as u32;
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(path.as_mut_ptr()),
+            &mut len,
+        )
+        .ok()?;
+        let file = path[..len as usize].rsplit(|c| *c == b'\\' as u16).next()?;
+        String::from_utf16(file).ok()
+    }
+}
+
+#[test]
+fn reads_current_executable_name() {
+    assert_eq!(
+        process_name(std::process::id()).as_deref(),
+        std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_str()
+    );
+}
+
 fn candidate(hwnd: HWND, snapshot: &Snapshot<'_>) -> Option<(usize, Candidate)> {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
@@ -101,7 +133,7 @@ fn candidate(hwnd: HWND, snapshot: &Snapshot<'_>) -> Option<(usize, Candidate)> 
         let mut buffer = vec![0u16; (GetWindowTextLengthW(hwnd).max(0) as usize).saturating_add(1)];
         let count = GetWindowTextW(hwnd, &mut buffer).max(0) as usize;
         let title = String::from_utf16_lossy(&buffer[..count]);
-        if title.trim().is_empty() || !snapshot.rules.matches(&title) {
+        if title.trim().is_empty() || !snapshot.rules.matches_window(&title, || process_name(pid)) {
             return None;
         }
         let (outer, visible) = bounds(hwnd).ok()?;

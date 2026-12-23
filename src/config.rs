@@ -70,19 +70,36 @@ pub struct Rule {
 pub enum RuleKind {
     Include,
     Exclude,
+    ExcludeProcess,
 }
 
 impl RuleKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Include => "包括",
-            Self::Exclude => "排除",
+            Self::Include => "包括标题",
+            Self::Exclude => "排除标题",
+            Self::ExcludeProcess => "排除进程",
         }
     }
 }
 
 impl Rule {
     pub fn compile(&self) -> Result<Regex> {
+        if self.kind == RuleKind::ExcludeProcess {
+            let name = self.pattern.trim();
+            if name.is_empty() || name.contains(['/', '\\', ':', '*', '?']) {
+                bail!("请输入进程文件名，例如 chrome.exe");
+            }
+            let suffix = if name.to_ascii_lowercase().ends_with(".exe") {
+                ""
+            } else {
+                r"\.exe"
+            };
+            return Ok(Regex::new(&format!(
+                r"(?i)\A{}{suffix}\z",
+                regex::escape(name)
+            ))?);
+        }
         if self.pattern.is_empty() {
             bail!("正则表达式不能为空。");
         }
@@ -96,10 +113,21 @@ pub struct Rules {
 }
 
 impl Rules {
-    pub fn matches(&self, title: &str) -> bool {
+    #[cfg(test)]
+    fn matches(&self, title: &str) -> bool {
+        self.matches_window(title, || None)
+    }
+
+    pub fn matches_window(&self, title: &str, process: impl FnOnce() -> Option<String>) -> bool {
+        let process = std::cell::LazyCell::new(process);
         self.ordered
             .iter()
-            .find(|(_, regex)| regex.is_match(title))
+            .find(|(kind, regex)| match kind {
+                RuleKind::ExcludeProcess => {
+                    process.as_deref().is_some_and(|name| regex.is_match(name))
+                }
+                _ => regex.is_match(title),
+            })
             .map_or(self.unmatched_allowed, |(kind, _)| {
                 *kind == RuleKind::Include
             })
@@ -240,6 +268,26 @@ pub fn message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_exclusions_are_literal_lazy_and_ordered() {
+        let mut cfg = Config::defaults();
+        cfg.filter = serde_json::from_str(
+            r#"{"rules":[
+            {"kind":"include","pattern":"Keep"},
+            {"kind":"exclude_process","pattern":"a.b"},
+            {"kind":"exclude_process","pattern":"Editor.EXE"},
+            {"kind":"include","pattern":"Work"}
+        ]}"#,
+        )
+        .unwrap();
+        let r = cfg.validate().unwrap();
+        assert!(r.matches_window("Keep", || panic!()));
+        assert!(!r.matches_window("Work", || Some("A.B.exe".into())));
+        assert!(!r.matches_window("Work", || Some("editor.exe".into())));
+        assert!(r.matches_window("Work", || Some("axb.exe".into())));
+        assert!(r.matches_window("Work", || None));
+    }
 
     #[test]
     fn legacy_filter_keeps_exclusion_priority_and_serializes_as_a_list() {

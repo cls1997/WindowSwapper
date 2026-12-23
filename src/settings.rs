@@ -97,7 +97,7 @@ const CONTROLS: &[Control] = &[
     },
     Control {
         class: w!("STATIC"),
-        label: "标题正则规则（从上往下，首条命中生效）",
+        label: "首条命中生效（标题填正则，进程填文件名，如 chrome.exe）",
         id: 205,
         style: 0,
         rect: [16, 152, 454, 22],
@@ -277,7 +277,11 @@ impl Settings {
             }
         }
         this.set_text(HOTKEY, &this.hotkey.label())?;
-        for kind in [RuleKind::Include, RuleKind::Exclude] {
+        for kind in [
+            RuleKind::Include,
+            RuleKind::Exclude,
+            RuleKind::ExcludeProcess,
+        ] {
             let label = wide(kind.label());
             this.send(RULE_KIND, CB_ADDSTRING, 0, label.as_ptr() as isize);
         }
@@ -419,8 +423,12 @@ impl Settings {
 
     fn load_rule_editor(&self, index: Option<usize>) -> Result<()> {
         let rule = index.and_then(|index| self.rules.get(index));
-        let is_exclude = rule.is_some_and(|rule| rule.kind == RuleKind::Exclude);
-        self.send(RULE_KIND, CB_SETCURSEL, usize::from(is_exclude), 0);
+        self.send(
+            RULE_KIND,
+            CB_SETCURSEL,
+            rule.map_or(0, |r| r.kind as usize),
+            0,
+        );
         self.set_text(RULE_PATTERN, rule.map_or("", |rule| &rule.pattern))
     }
 
@@ -449,16 +457,17 @@ impl Settings {
             return self.load_rule_editor(selection);
         }
         if matches!(command, RULE_ADD | RULE_UPDATE) {
-            let kind = if self.send(RULE_KIND, CB_GETCURSEL, 0, 0) == 1 {
-                RuleKind::Exclude
-            } else {
-                RuleKind::Include
+            let kind = match self.send(RULE_KIND, CB_GETCURSEL, 0, 0) {
+                0 => RuleKind::Include,
+                1 => RuleKind::Exclude,
+                2 => RuleKind::ExcludeProcess,
+                _ => bail!("请选择规则类型"),
             };
             let rule = Rule {
                 kind,
                 pattern: self.text(RULE_PATTERN),
             };
-            rule.compile().context("正则规则无效")?;
+            rule.compile().context("筛选规则无效")?;
             let index = if command == RULE_ADD {
                 self.rules.push(rule);
                 self.rules.len() - 1
