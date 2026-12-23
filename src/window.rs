@@ -103,9 +103,31 @@ fn reads_current_executable_name() {
     );
 }
 
-fn candidate(hwnd: HWND, snapshot: &Snapshot<'_>) -> Option<(usize, Candidate)> {
+pub fn open_windows() -> Result<Vec<(String, String)>> {
+    unsafe extern "system" fn collect_open(hwnd: HWND, data: LPARAM) -> BOOL {
+        if let Some((pid, title)) = window_identity(hwnd)
+            && let Some(name) = process_name(pid)
+        {
+            let entries = unsafe { &mut *(data.0 as *mut Vec<(String, String)>) };
+            entries.push((name, title));
+        }
+        TRUE
+    }
+    let mut entries = Vec::<(String, String)>::new();
     unsafe {
-        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        EnumWindows(
+            Some(collect_open),
+            LPARAM(std::ptr::from_mut(&mut entries) as isize),
+        )?;
+    }
+    entries.sort();
+    entries.dedup();
+    Ok(entries)
+}
+
+fn window_identity(hwnd: HWND) -> Option<(u32, String)> {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
             return None;
         }
         let mut pid = 0;
@@ -113,9 +135,6 @@ fn candidate(hwnd: HWND, snapshot: &Snapshot<'_>) -> Option<(usize, Candidate)> 
         if pid == 0 || pid == std::process::id() {
             return None;
         }
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
-        let index = snapshot.displays.iter().position(|d| d.handle == monitor)?;
-        let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
         let ex = WINDOW_EX_STYLE(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32);
         if ex.contains(WS_EX_TOOLWINDOW)
             || ex.contains(WS_EX_NOACTIVATE)
@@ -133,9 +152,22 @@ fn candidate(hwnd: HWND, snapshot: &Snapshot<'_>) -> Option<(usize, Candidate)> 
         let mut buffer = vec![0u16; (GetWindowTextLengthW(hwnd).max(0) as usize).saturating_add(1)];
         let count = GetWindowTextW(hwnd, &mut buffer).max(0) as usize;
         let title = String::from_utf16_lossy(&buffer[..count]);
-        if title.trim().is_empty() || !snapshot.rules.matches_window(&title, || process_name(pid)) {
+        (!title.trim().is_empty()).then_some((pid, title))
+    }
+}
+
+fn candidate(hwnd: HWND, snapshot: &Snapshot<'_>) -> Option<(usize, Candidate)> {
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
             return None;
         }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        let index = snapshot.displays.iter().position(|d| d.handle == monitor)?;
+        let (pid, title) = window_identity(hwnd)?;
+        if !snapshot.rules.matches_window(&title, || process_name(pid)) {
+            return None;
+        }
+        let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
         let (outer, visible) = bounds(hwnd).ok()?;
         let placement = placement(hwnd).ok()?;
         let borderless_fullscreen =

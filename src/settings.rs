@@ -36,6 +36,7 @@ const RULE_UPDATE: i32 = 114;
 const RULE_DELETE: i32 = 115;
 const RULE_UP: i32 = 116;
 const RULE_DOWN: i32 = 117;
+const PICK_WINDOW: i32 = 118;
 
 struct Control {
     class: PCWSTR,
@@ -125,7 +126,14 @@ const CONTROLS: &[Control] = &[
         label: "",
         id: RULE_PATTERN,
         style: WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32,
-        rect: [118, 291, 352, 26],
+        rect: [118, 291, 244, 26],
+    },
+    Control {
+        class: w!("BUTTON"),
+        label: "从窗口选择",
+        id: PICK_WINDOW,
+        style: WS_TABSTOP.0,
+        rect: [370, 290, 100, 28],
     },
     Control {
         class: w!("BUTTON"),
@@ -451,7 +459,58 @@ impl Settings {
         self.load_rule_editor(selection)
     }
 
+    fn select_process(&self, name: &str) -> Result<()> {
+        self.send(
+            RULE_KIND,
+            CB_SETCURSEL,
+            RuleKind::ExcludeProcess as usize,
+            0,
+        );
+        self.set_text(RULE_PATTERN, name)
+    }
+
+    fn pick_window(&self) -> Result<()> {
+        let entries = crate::window::open_windows()?;
+        if entries.is_empty() {
+            bail!("当前没有可读取进程名的应用窗口。");
+        }
+        struct Menu(HMENU);
+        impl Drop for Menu {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyMenu(self.0);
+                }
+            }
+        }
+        unsafe {
+            let menu = Menu(CreatePopupMenu()?);
+            for (index, (name, title)) in entries.iter().enumerate() {
+                let label = wide(&window_label(name, title));
+                AppendMenuW(menu.0, MF_STRING, index + 1, PCWSTR(label.as_ptr()))?;
+            }
+            let mut rect = RECT::default();
+            GetWindowRect(self.control(PICK_WINDOW), &mut rect)?;
+            let id = TrackPopupMenu(
+                menu.0,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTALIGN,
+                rect.right,
+                rect.bottom,
+                0,
+                self.hwnd,
+                None,
+            )
+            .0;
+            if id > 0 {
+                self.select_process(&entries[id as usize - 1].0)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn edit_rule(&mut self, command: i32) -> Result<()> {
+        if command == PICK_WINDOW {
+            return self.pick_window();
+        }
         let selection = self.selected_rule();
         if command == RULE_LIST {
             return self.load_rule_editor(selection);
@@ -537,6 +596,17 @@ impl Drop for Settings {
     }
 }
 
+fn window_label(name: &str, title: &str) -> String {
+    let mut chars = title.chars();
+    let mut short: String = chars.by_ref().take(64).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    format!("{name}  —  {short}")
+        .replace(['\r', '\n', '\t'], " ")
+        .replace('&', "&&")
+}
+
 fn layout(hwnd: HWND, dpi: u32) {
     let scale = |n| n * dpi.max(96) as i32 / 96;
     unsafe {
@@ -606,7 +676,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_COMMAND
                 if matches!(
                     w.0 as i32,
-                    RULE_ADD | RULE_UPDATE | RULE_DELETE | RULE_UP | RULE_DOWN
+                    RULE_ADD | RULE_UPDATE | RULE_DELETE | RULE_UP | RULE_DOWN | PICK_WINDOW
                 ) || (w.0 & 0xffff == RULE_LIST as usize
                     && w.0 >> 16 == LBN_SELCHANGE as usize) =>
             {
@@ -688,9 +758,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn menu_labels_escape_mnemonics_and_bound_titles() {
+        assert_eq!(window_label("A&B.exe", "标题\t&"), "A&&B.exe  —  标题 &&");
+        assert!(window_label("a.exe", &"窗".repeat(65)).ends_with('…'));
+    }
+
+    #[test]
     #[ignore = "requires an interactive Windows desktop"]
     fn preview_updates_an_owned_window() -> Result<()> {
         let mut settings = Settings::open(&Config::defaults(), Vec::new())?;
+        settings.select_process("a.exe")?;
+        settings.edit_rule(RULE_ADD)?;
+        assert_eq!(settings.rules[1].kind, RuleKind::ExcludeProcess);
+        assert_eq!(settings.rules[1].pattern, "a.exe");
+        settings.edit_rule(RULE_DELETE)?;
+        settings.send(RULE_KIND, CB_SETCURSEL, 0, 0);
         settings.set_text(RULE_PATTERN, "Editor")?;
         settings.edit_rule(RULE_ADD)?;
         assert_eq!(settings.rules[1].kind, RuleKind::Include);
